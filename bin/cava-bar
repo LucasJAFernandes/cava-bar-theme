@@ -4,13 +4,16 @@
 Reads the options from ~/.config/cava-bar/style.conf (reloaded every second,
 except 'height' and 'bars' which only apply on restart).
 """
-import os, sys, glob, subprocess, threading, time, atexit, math, re, signal
+import os, sys, glob, ctypes.util, subprocess, threading, time, atexit, math, re, signal
 
 if "CAVABAR_LOADED" not in os.environ:
-    libs = glob.glob("/usr/local/lib/**/libgtk4-layer-shell.so", recursive=True)
+    layer_shell_lib = ctypes.util.find_library("gtk4-layer-shell")
+    if not layer_shell_lib:
+        libs = glob.glob("/usr/local/lib/**/libgtk4-layer-shell.so*", recursive=True)
+        layer_shell_lib = libs[0] if libs else ""
     env = dict(os.environ, CAVABAR_LOADED="1")
-    if libs:
-        env["LD_PRELOAD"] = libs[0]
+    if layer_shell_lib:
+        env["LD_PRELOAD"] = ":".join(filter(None, (layer_shell_lib, env.get("LD_PRELOAD", ""))))
     tl = glob.glob("/usr/local/lib/**/girepository-1.0", recursive=True)
     if tl:
         env["GI_TYPELIB_PATH"] = tl[0] + ":" + env.get("GI_TYPELIB_PATH", "")
@@ -19,7 +22,7 @@ if "CAVABAR_LOADED" not in os.environ:
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
-from gi.repository import Gtk, GLib, Gtk4LayerShell as LS
+from gi.repository import Gtk, Gdk, GLib, Gtk4LayerShell as LS
 
 try:
     import cairo
@@ -50,10 +53,13 @@ settings = {
     "color2": "#FF0000",
     "gradient": "false",
     "opacity": "0.85",
+    "sensitivity": "100",
     "gap": "4",
     "height": "180",
     "bars": "64",
     "silence": "2",
+    "monitor": "primary",
+    "bottom_margin": "0",
 }
 style_mtime = 0.0
 values = []
@@ -93,6 +99,24 @@ def get_int(key, default, lo, hi):
 def get_bool(key, default=False):
     v = str(settings.get(key, default)).strip().lower()
     return v in ("1", "true", "on", "yes")
+
+
+def target_monitors(setting):
+    display = Gdk.Display.get_default()
+    if not display:
+        return [None]
+    model = display.get_monitors()
+    monitors = [model.get_item(i) for i in range(model.get_n_items())]
+    if not monitors:
+        return [None]
+    if setting == "all":
+        return monitors
+    if setting == "primary":
+        return [None]
+    try:
+        return [monitors[int(setting)]]
+    except (ValueError, IndexError):
+        return [None]
 
 
 def parse_hex(c, default):
@@ -150,7 +174,9 @@ def curve_through(cr, pts):
 
 
 def draw(area, cr, w, h):
-    n = len(values)
+    sensitivity = get_float("sensitivity", 100, 25, 300) / 100
+    levels = [max(0, min(100, value * sensitivity)) for value in values]
+    n = len(levels)
     if not n:
         return
     gap = get_gap()
@@ -159,7 +185,7 @@ def draw(area, cr, w, h):
 
     if style == "bars":
         set_paint(cr, h)
-        for i, v in enumerate(values):
+        for i, v in enumerate(levels):
             bh = max(2, v / 100.0 * h)
             cr.rectangle(i * bw + gap / 2, h - bh, max(1, bw - gap), bh)
         cr.fill()
@@ -168,14 +194,14 @@ def draw(area, cr, w, h):
         set_paint(cr, h)
         width = max(2, bw - gap)
         rad = width / 2
-        for i, v in enumerate(values):
+        for i, v in enumerate(levels):
             bh = max(width, v / 100.0 * h)
             rounded_rect(cr, i * bw + gap / 2, h - bh, width, bh, rad)
         cr.fill()
 
     elif style in ("wave", "line"):
         pts = [((i + 0.5) * bw, h - max(2, v / 100.0 * h * 0.95))
-               for i, v in enumerate(values)]
+               for i, v in enumerate(levels)]
         if len(pts) < 2:
             return
         if style == "wave":
@@ -197,7 +223,7 @@ def draw(area, cr, w, h):
         set_paint(cr, h)
         size = max(4, bw - gap)
         step = size + gap
-        for i, v in enumerate(values):
+        for i, v in enumerate(levels):
             count = int(v / 100.0 * h / step)
             cx = i * bw + bw / 2
             for j in range(max(count, 1)):
@@ -227,35 +253,39 @@ def build_cava_config(source):
 def on_activate(app):
     load_settings()
     height = get_int("height", 180, 20, 1000)
-
-    win = Gtk.ApplicationWindow(application=app)
-    win.set_default_size(0, height)
-    win.set_decorated(False)
-
+    bottom_margin = get_int("bottom_margin", 0, 0, 1000)
+    windows, areas = [], []
     css = Gtk.CssProvider()
     css.load_from_data(b"window { background: transparent; }")
-    Gtk.StyleContext.add_provider_for_display(
-        win.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    for monitor in target_monitors(settings.get("monitor", "primary")):
+        win = Gtk.ApplicationWindow(application=app)
+        win.set_default_size(0, height)
+        win.set_decorated(False)
+        Gtk.StyleContext.add_provider_for_display(
+            win.get_display(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        LS.init_for_window(win)
+        LS.set_layer(win, LS.Layer.BOTTOM)
+        LS.set_namespace(win, "cava-bar")
+        if monitor:
+            LS.set_monitor(win, monitor)
+        for edge in (LS.Edge.LEFT, LS.Edge.RIGHT, LS.Edge.BOTTOM):
+            LS.set_anchor(win, edge, True)
+        LS.set_margin(win, LS.Edge.BOTTOM, bottom_margin)
+        LS.set_exclusive_zone(win, -1)
+        LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
+        area = Gtk.DrawingArea()
+        area.set_content_height(height)
+        area.set_draw_func(draw)
+        win.set_child(area)
 
-    LS.init_for_window(win)
-    LS.set_layer(win, LS.Layer.BOTTOM)
-    LS.set_namespace(win, "cava-bar")
-    for edge in (LS.Edge.LEFT, LS.Edge.RIGHT, LS.Edge.BOTTOM):
-        LS.set_anchor(win, edge, True)
-    LS.set_exclusive_zone(win, -1)
-    LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
-
-    area = Gtk.DrawingArea()
-    area.set_content_height(height)
-    area.set_draw_func(draw)
-    win.set_child(area)
-
-    def on_map(_w):
-        try:
-            win.get_surface().set_input_region(cairo.Region())
-        except Exception:
-            pass
-    win.connect("map", on_map)
+        def on_map(window):
+            try:
+                window.get_surface().set_input_region(cairo.Region())
+            except Exception:
+                pass
+        win.connect("map", on_map)
+        windows.append(win)
+        areas.append(area)
 
     def update(vals):
         global values, last_sound
@@ -265,10 +295,12 @@ def on_activate(app):
         if now - last_sound > get_float("silence", 2.0, 0.2, 120.0):
             if values:
                 values = []
-                area.queue_draw()
+                for drawing_area in areas:
+                    drawing_area.queue_draw()
             return False
         values = vals
-        area.queue_draw()
+        for drawing_area in areas:
+            drawing_area.queue_draw()
         return False
 
     def reader():
@@ -313,7 +345,8 @@ def on_activate(app):
 
     def reload_settings():
         if load_settings():
-            area.queue_draw()
+            for drawing_area in areas:
+                drawing_area.queue_draw()
         return True
 
     def on_term(*_):
@@ -326,7 +359,8 @@ def on_activate(app):
 
     GLib.timeout_add_seconds(1, reload_settings)
     threading.Thread(target=reader, daemon=True).start()
-    win.present()
+    for window in windows:
+        window.present()
     app.hold()
 
 

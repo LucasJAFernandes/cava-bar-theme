@@ -95,7 +95,12 @@ fi
 for cmd in cava matugen jq pactl playerctl; do
   command -v "$cmd" >/dev/null || echo "Warning: '$cmd' not found (see README)."
 done
-python3 -c "import gi" 2>/dev/null || echo "Warning: python3-gi not found."
+python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' 2>/dev/null || \
+  echo "Warning: GTK 4 Python bindings not found (install python3-gi and gir1.2-gtk-4.0)."
+if ! is_gnome_session; then
+  python3 -c 'import gi; gi.require_version("Gtk4LayerShell", "1.0"); from gi.repository import Gtk4LayerShell' 2>/dev/null || \
+    echo "Warning: gtk4-layer-shell Python bindings not found (see README)."
+fi
 case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "Warning: ~/.local/bin not in PATH." ;; esac
 
 echo

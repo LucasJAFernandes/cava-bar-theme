@@ -20,7 +20,7 @@ command -v dpkg-deb >/dev/null 2>&1 || {
   exit 1
 }
 
-mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/share/$PACKAGE" "$ROOT/usr/bin"
+mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/share/$PACKAGE" "$ROOT/usr/share/applications" "$ROOT/usr/bin"
 
 cp -R bin config demo gnome-extension templates README.md LICENSE install.sh \
   "$ROOT/usr/share/$PACKAGE/"
@@ -30,6 +30,17 @@ cat > "$ROOT/usr/bin/cava-bar-install" <<'EOF'
 exec /usr/share/cava-bar-theme/install.sh "$@"
 EOF
 chmod 755 "$ROOT/usr/bin/cava-bar-install"
+
+cat > "$ROOT/usr/share/applications/cava-bar-settings.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Cava Bar Theme
+Comment=Configure the visualizer, now-playing widget and automatic theme
+Exec=/usr/share/cava-bar-theme/bin/cava-bar-settings
+Icon=preferences-desktop-wallpaper
+Categories=Settings;Utility;
+Terminal=false
+EOF
 
 cat > "$ROOT/DEBIAN/control" <<EOF
 Package: $PACKAGE

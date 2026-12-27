@@ -22,14 +22,16 @@ The parts communicate only through text files, so you can use just the visualize
 
 | File | Controls | Applies |
 |---|---|---|
-| `~/.config/cava-bar/style.conf` | visualizer appearance (style, colours, gradient, opacity, gap, silence, height, bars) | **All seconds**, except `height` and `bars` (only after restarting `cava-bar`). This is the file the settings window edits. |
-| `~/.config/cava-bar-theme/config` | wallpaper, colour, animation, backend, themes, autostart | **All changes** apply live (as `next-wallpaper` re-reads the file). |
+| `~/.config/cava-bar/style.conf` | visualizer appearance, `sensitivity`, `monitor` placement and `bottom_margin` | **All seconds**, except `height`, `bars`, `monitor` and `bottom_margin` (apply after restarting the visualizer). This is the file the settings window edits. |
+| `~/.config/cava-bar-theme/config` | wallpaper, colour, animation, backend, themes, autostart and `nowplaying_monitor` placement | Most changes apply live; GTK now-playing placement applies after restarting the visualizer. GNOME applies monitor changes live. |
 | `~/.config/cava-bar/config` | base cava configuration (number of bars, framerate, input) | **All seconds** (the `cava-bar` recreates the cava config file each second, applying the `bars` from `style.conf`). |
 | `~/.config/matugen/config.toml` | app templates and CSS module | Each time the theme is applied (`next-wallpaper` / Settings → Apply theme now). |
 | `~/.config/matugen/templates/*` | app template files (kitty.conf, colors.css) | Each time a theme is applied. |
 
 - The settings window (`cava-bar-settings`) edits `style.conf` and `config` **live**: the visualizer rereads the file every second, so almost everything applies without restart.
 - `height` and `bars` in `style.conf` only apply after a **restart** of `cava-bar` (the **Restart visualizer** button in the settings window does this).
+- `sensitivity` scales the bar heights and applies live in the GTK visualizer and GNOME extension.
+- Set `bottom_margin` in the settings window to move the visualizer above a dock or taskbar; automatic detection is not available consistently across Wayland compositors.
 - You can edit these files directly in `~/.config` if you want; `install.sh` never overwrites them (uses copy‑new).
 
 ## How to use
@@ -93,7 +95,7 @@ sudo apt install ./dist/cava-bar-theme_1.0.0_all.deb
 cava-bar-install --autostart
 ```
 
-The package installs the project under `/usr/share/cava-bar-theme`; `cava-bar-install` then creates the per-user configuration, autostart entries and GNOME extension without changing existing configuration files.
+The package installs the project under `/usr/share/cava-bar-theme` and adds **Cava Bar Theme** to the applications menu. Run `cava-bar-install --autostart` to create the per-user configuration, autostart entries and GNOME extension without changing existing configuration files.
 
 ### RPM-based distributions
 
@@ -192,10 +194,13 @@ next-wallpaper reapply    # reapply the current one and generate the theme again
 | `color`, `color2` | `#RRGGBB` | `color2` only counts when `gradient=true` |
 | `gradient` | `true` / `false` | gradient from bottom (colour) to top (colour2) |
 | `opacity` | `0.1`–`1.0` | |
+| `sensitivity` | `25`–`300` % | `100` | Scales bar heights; higher values make the bars react more strongly. Applies live. |
 | `gap` | `0`–`20` | gap between bars |
 | `silence` | seconds | hides after this time of silence |
 | `height` | `20`–`1000` | needs restart |
 | `bars` | `4`–`512` | needs restart |
+| `monitor` | `primary` / `all` / monitor index | `primary` | Selects the bar display; use the settings window to choose a named display. GTK layer-shell applies it on restart; GNOME applies it live. |
+| `bottom_margin` | `0`–`1000` pixels | `0` | Moves the visualizer up from the bottom edge, e.g. above a dock/taskbar. Needs restart. |
 
 ### `~/.config/cava-bar-theme/config` (wallpaper and theme)
 
@@ -213,6 +218,7 @@ next-wallpaper reapply    # reapply the current one and generate the theme again
 | `disabled_templates` | comma-separated names | empty |
 | `show_audio_status` | `true` / `false` | `true` | Shows or hides the «Now playing» (`cava-nowplaying`). Applies live. |
 | `player` | player name | empty | Fixes a MPRIS player (`spotify`, `firefox`...). Empty = any. List with `playerctl -l`. |
+| `nowplaying_monitor` | `primary` / `all` / monitor index | `primary` | Selects the Now playing display independently of the bars. GTK layer-shell applies it after restarting the visualizer; GNOME applies it live. |
 
 ## Tematizing the apps
 
@@ -225,7 +231,7 @@ To add another app, create a template in `~/.config/matugen/templates/`, add a `
 
 ## Common problems
 
-- **The visualizer does not appear:** outside GNOME, run `cava-bar` in a terminal and check for missing `gtk4-layer-shell` or an environment without `layer-shell`. On GNOME, check `gnome-extensions list`, enable `cava-bar@local`, and confirm that `cava` and `pactl` are installed. It only appears when there is sound.
+- **The visualizer does not appear or can be moved:** outside GNOME, run `cava-bar` in a terminal and check for missing `gtk4-layer-shell` or an environment without `layer-shell`. Update to the latest `cava-bar` if its window is movable; the launcher must preload the installed layer-shell library for the compositor to keep it anchored. On GNOME, check `gnome-extensions list`, enable `cava-bar@local`, and confirm that `cava` and `pactl` are installed. It only appears when there is sound.
 - **The colour does not change:** `matugen image x.jpg --json hex --dry-run | jq` shows the JSON. Without matugen, the average colour of the image is used.
 - **The wallpaper does not change in COSMIC:** it compares `~/.config/cosmic/com.system76.CosmicBackground/v1/all` with what COSMIC writes when you change from Settings. The format can vary between versions.
 - **The GIF does not animate:** confirm `mpvpaper` is installed (`command -v mpvpaper`) and "GIF and videos" is set to "Animate".

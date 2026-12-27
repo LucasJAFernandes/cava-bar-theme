@@ -11,3 +11,4 @@ backend=auto
 disabled_templates=
 show_audio_status=true
 player=
+nowplaying_monitor=primary

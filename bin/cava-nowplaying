@@ -7,15 +7,18 @@ Integrated with cava-bar-theme:
   - 'player' (optional) in config fixes a music player (ex: spotify)
 All is reloaded every second, without restarting.
 """
-import os, sys, glob, subprocess, threading, hashlib, time, atexit
+import os, sys, glob, ctypes.util, subprocess, threading, hashlib, time, atexit
 import urllib.request, urllib.parse
 import shutil
 
 if "NOWPLAYING_LOADED" not in os.environ:
-    libs = glob.glob("/usr/local/lib/**/libgtk4-layer-shell.so", recursive=True)
+    layer_shell_lib = ctypes.util.find_library("gtk4-layer-shell")
+    if not layer_shell_lib:
+        libs = glob.glob("/usr/local/lib/**/libgtk4-layer-shell.so*", recursive=True)
+        layer_shell_lib = libs[0] if libs else ""
     env = dict(os.environ, NOWPLAYING_LOADED="1")
-    if libs:
-        env["LD_PRELOAD"] = libs[0]
+    if layer_shell_lib:
+        env["LD_PRELOAD"] = ":".join(filter(None, (layer_shell_lib, env.get("LD_PRELOAD", ""))))
     tl = glob.glob("/usr/local/lib/**/girepository-1.0", recursive=True)
     if tl:
         env["GI_TYPELIB_PATH"] = tl[0] + ":" + env.get("GI_TYPELIB_PATH", "")
@@ -42,6 +45,7 @@ CONFIG_FILE = os.path.expanduser("~/.config/cava-bar-theme/config")
 MATUGEN_CFG = os.path.expanduser("~/.config/matugen/config.toml")
 
 state = {"art": None, "show": True, "player": "", "color": "#FF0000", "theme": True, "mode": "dark", "disabled_templates": ""}
+state = {"art": None, "show": True, "player": "", "color": "#FF0000", "theme": True, "mode": "dark", "disabled_templates": "", "nowplaying_monitor": "primary"}
 _mtimes = {}
 
 
@@ -87,6 +91,7 @@ def refresh_settings():
         state["theme"] = cfg.get("theme", "on").lower() in ("1", "true", "on", "yes")
         state["mode"] = cfg.get("mode", "dark")
         state["disabled_templates"] = cfg.get("disabled_templates", "")
+        state["nowplaying_monitor"] = cfg.get("nowplaying_monitor", "primary")
         dirty = True
     return dirty
 
@@ -118,6 +123,24 @@ def to_float(txt, div=1.0):
         return float(txt) / div
     except (ValueError, TypeError):
         return None
+
+
+def target_monitors(setting):
+    display = Gdk.Display.get_default()
+    if not display:
+        return [None]
+    model = display.get_monitors()
+    monitors = [model.get_item(i) for i in range(model.get_n_items())]
+    if not monitors:
+        return [None]
+    if setting == "all":
+        return monitors
+    if setting == "primary":
+        return [None]
+    try:
+        return [monitors[int(setting)]]
+    except (ValueError, IndexError):
+        return [None]
 
 
 CSS = """
@@ -222,66 +245,64 @@ def on_activate(app):
             if os.environ.get("CAVA_NP_DEBUG") == "1":
                 print(f"cava-nowplaying: art_color returned None for url={url!r}", file=sys.stderr)
 
-    win = Gtk.ApplicationWindow(application=app)
-    win.set_decorated(False)
+    widgets = []
+    for monitor in target_monitors(state["nowplaying_monitor"]):
+        win = Gtk.ApplicationWindow(application=app)
+        win.set_decorated(False)
+        LS.init_for_window(win)
+        LS.set_layer(win, LS.Layer.BOTTOM)
+        LS.set_namespace(win, "cava-nowplaying")
+        if monitor:
+            LS.set_monitor(win, monitor)
+        LS.set_anchor(win, LS.Edge.TOP, True)
+        LS.set_anchor(win, LS.Edge.RIGHT, True)
+        LS.set_margin(win, LS.Edge.TOP, MARGIN_TOP)
+        LS.set_margin(win, LS.Edge.RIGHT, MARGIN_RIGHT)
+        LS.set_exclusive_zone(win, -1)
+        LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
 
-    LS.init_for_window(win)
-    LS.set_layer(win, LS.Layer.BOTTOM)
-    LS.set_namespace(win, "cava-nowplaying")
-    LS.set_anchor(win, LS.Edge.TOP, True)
-    LS.set_anchor(win, LS.Edge.RIGHT, True)
-    LS.set_margin(win, LS.Edge.TOP, MARGIN_TOP)
-    LS.set_margin(win, LS.Edge.RIGHT, MARGIN_RIGHT)
-    LS.set_exclusive_zone(win, -1)
-    LS.set_keyboard_mode(win, LS.KeyboardMode.NONE)
-
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-    box.add_css_class("np")
-    box.add_css_class("hidden")
-    box.set_size_request(ART_SIZE, -1)
-
-    pic = Gtk.Picture()
-    pic.set_content_fit(Gtk.ContentFit.COVER)
-    pic.set_can_shrink(True)
-
-    art_box = Gtk.ScrolledWindow()
-    art_box.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)
-    art_box.set_size_request(ART_SIZE, ART_SIZE)
-    art_box.set_halign(Gtk.Align.CENTER)
-    art_box.set_valign(Gtk.Align.START)
-    art_box.set_overflow(Gtk.Overflow.HIDDEN)
-    art_box.set_child(pic)
-    art_box.add_css_class("art")
-
-    title = Gtk.Label(xalign=0.5)
-    title.add_css_class("title")
-    title.set_ellipsize(Pango.EllipsizeMode.END)
-    title.set_max_width_chars(20)
-    title.set_margin_top(10)
-
-    artist = Gtk.Label(xalign=0.5)
-    artist.add_css_class("artist")
-    artist.set_ellipsize(Pango.EllipsizeMode.END)
-    artist.set_max_width_chars(24)
-
-    bar = Gtk.ProgressBar()
-    bar.set_hexpand(True)
-    bar.set_valign(Gtk.Align.CENTER)
-
-    t_now = Gtk.Label(label="0:00")
-    t_now.add_css_class("time")
-    t_end = Gtk.Label(label="--:--")
-    t_end.add_css_class("time")
-
-    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-    row.set_margin_top(8)
-    row.append(t_now)
-    row.append(bar)
-    row.append(t_end)
-
-    for w in (art_box, title, artist, row):
-        box.append(w)
-    win.set_child(box)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.add_css_class("np")
+        box.add_css_class("hidden")
+        box.set_size_request(ART_SIZE, -1)
+        pic = Gtk.Picture()
+        pic.set_content_fit(Gtk.ContentFit.COVER)
+        pic.set_can_shrink(True)
+        art_box = Gtk.ScrolledWindow()
+        art_box.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)
+        art_box.set_size_request(ART_SIZE, ART_SIZE)
+        art_box.set_halign(Gtk.Align.CENTER)
+        art_box.set_valign(Gtk.Align.START)
+        art_box.set_overflow(Gtk.Overflow.HIDDEN)
+        art_box.set_child(pic)
+        art_box.add_css_class("art")
+        title = Gtk.Label(xalign=0.5)
+        title.add_css_class("title")
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        title.set_max_width_chars(20)
+        title.set_margin_top(10)
+        artist = Gtk.Label(xalign=0.5)
+        artist.add_css_class("artist")
+        artist.set_ellipsize(Pango.EllipsizeMode.END)
+        artist.set_max_width_chars(24)
+        bar = Gtk.ProgressBar()
+        bar.set_hexpand(True)
+        bar.set_valign(Gtk.Align.CENTER)
+        t_now = Gtk.Label(label="0:00")
+        t_now.add_css_class("time")
+        t_end = Gtk.Label(label="--:--")
+        t_end.add_css_class("time")
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.set_margin_top(8)
+        row.append(t_now)
+        row.append(bar)
+        row.append(t_end)
+        for widget in (art_box, title, artist, row):
+            box.append(widget)
+        win.set_child(box)
+        widgets.append({"window": win, "box": box, "pic": pic, "art": None,
+                        "title": title, "artist": artist, "bar": bar,
+                        "time_now": t_now, "time_end": t_end})
 
     # --- CSS (cor vem do style.conf do cava-bar)
     provider = Gtk.CssProvider()
@@ -301,39 +322,38 @@ def on_activate(app):
     load_css()
 
     # --- o widget nunca apanha cliques
-    def on_map(_w):
-        try:
-            win.get_surface().set_input_region(cairo.Region())
-        except Exception:
-            pass
-    win.connect("map", on_map)
+    for item in widgets:
+        def on_map(window):
+            try:
+                window.get_surface().set_input_region(cairo.Region())
+            except Exception:
+                pass
+        item["window"].connect("map", on_map)
 
     last = {"args": None}
 
     def apply(playing, t, a, length, path, pos):
         last["args"] = (playing, t, a, length, path, pos)
-        if not playing or not state["show"]:
-            box.add_css_class("hidden")
-            return False
-
-        title.set_text(t)
-        artist.set_text(a or "")
-
-        if path != state["art"]:
-            state["art"] = path
-            try:
-                pic.set_paintable(Gdk.Texture.new_from_filename(path) if path else None)
-            except Exception:
-                pic.set_paintable(None)
-
-        t_now.set_text(fmt_time(pos))
-        if length:
-            t_end.set_text(fmt_time(length))
-            bar.set_fraction(min(1.0, pos / length))
-        else:
-            t_end.set_text("--:--")
-            bar.set_fraction(0)
-        box.remove_css_class("hidden")
+        for item in widgets:
+            if not playing or not state["show"]:
+                item["box"].add_css_class("hidden")
+                continue
+            item["title"].set_text(t)
+            item["artist"].set_text(a or "")
+            if path != item["art"]:
+                item["art"] = path
+                try:
+                    item["pic"].set_paintable(Gdk.Texture.new_from_filename(path) if path else None)
+                except Exception:
+                    item["pic"].set_paintable(None)
+            item["time_now"].set_text(fmt_time(pos))
+            if length:
+                item["time_end"].set_text(fmt_time(length))
+                item["bar"].set_fraction(min(1.0, pos / length))
+            else:
+                item["time_end"].set_text("--:--")
+                item["bar"].set_fraction(0)
+            item["box"].remove_css_class("hidden")
         return False
 
     def tick():
@@ -429,7 +449,8 @@ def on_activate(app):
                 time.sleep(2)
 
     threading.Thread(target=poll_forever, daemon=True).start()
-    win.present()
+    for item in widgets:
+        item["window"].present()
     app.hold()
 
 

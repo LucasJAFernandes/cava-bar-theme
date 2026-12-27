@@ -2,7 +2,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const STYLE_FILE = GLib.build_filenamev([GLib.get_home_dir(), '.config', 'cava-bar', 'style.conf']);
 const CAVA_CONFIG = GLib.build_filenamev([GLib.get_home_dir(), '.config', 'cava-bar', 'config']);
@@ -11,11 +11,12 @@ const TEMP_CONFIG = GLib.build_filenamev([GLib.get_tmp_dir(), `cava-bar-gnome-${
 
 const DEFAULT_STYLE = {
     style: 'rounded', color: '#FF0000', color2: '#FF0000', gradient: 'false',
-    opacity: '0.85', gap: '4', height: '180', bars: '64', silence: '2',
+    opacity: '0.85', sensitivity: '100', gap: '4', height: '180', bars: '64',
+    silence: '2', monitor: 'primary',
 };
 
 function readKeyValue(path, defaults = {}) {
-    const data = {...defaults};
+    const data = { ...defaults };
     try {
         const [ok, bytes] = GLib.file_get_contents(path);
         if (!ok)
@@ -99,13 +100,19 @@ export default class CavaBarExtension extends Extension {
         this._styleMtime = 0;
         this._cava = null;
         this._lineReader = null;
-        this._monitorSignal = Main.layoutManager.connect('monitors-changed', () => this._position());
+        this._areas = [];
+        this._areaMonitors = [];
+        this._nowPlayings = [];
+        this._nowPlayingMonitors = [];
+        this._monitorSignal = Main.layoutManager.connect('monitors-changed', () => {
+            this._ensureArea();
+            this._ensureNowPlaying();
+        });
         this._styleTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
             this._reloadStyle();
             this._pollNowPlaying();
             return GLib.SOURCE_CONTINUE;
         });
-        this._createNowPlaying();
         this._reloadStyle();
     }
 
@@ -119,12 +126,14 @@ export default class CavaBarExtension extends Extension {
             this._monitorSignal = 0;
         }
         this._stopCava();
-        this._area?.destroy();
-        this._area = null;
+        for (const area of this._areas)
+            area.destroy();
+        this._areas = [];
         this._nowPlayingProcess?.force_exit();
         this._nowPlayingProcess = null;
-        this._nowPlaying?.destroy();
-        this._nowPlaying = null;
+        for (const item of this._nowPlayings)
+            item.actor.destroy();
+        this._nowPlayings = [];
         try {
             GLib.unlink(TEMP_CONFIG);
         } catch (_) {
@@ -140,59 +149,119 @@ export default class CavaBarExtension extends Extension {
             mtime = 0;
         }
         const settings = readKeyValue(STYLE_FILE, DEFAULT_STYLE);
+        const themeSettings = readKeyValue(THEME_CONFIG, { nowplaying_monitor: 'primary' });
         const next = {
             style: settings.style,
             color: colorSetting(settings.color, [1, 0, 0]),
             color2: colorSetting(settings.color2, colorSetting(settings.color, [1, 0, 0])),
             gradient: boolSetting(settings, 'gradient'),
             opacity: numberSetting(settings, 'opacity', 0.85, 0, 1),
+            sensitivity: numberSetting(settings, 'sensitivity', 100, 25, 300),
             gap: numberSetting(settings, 'gap', 4, 0, 100),
             height: numberSetting(settings, 'height', 180, 20, 1000),
             bars: numberSetting(settings, 'bars', 64, 4, 512),
             silence: numberSetting(settings, 'silence', 2, 0.2, 120),
+            monitor: settings.monitor || 'primary',
+            nowPlayingMonitor: themeSettings.nowplaying_monitor || 'primary',
         };
         const changed = !this._settings || JSON.stringify(this._settings) !== JSON.stringify(next);
+        const restartCava = !this._settings || this._settings.bars !== next.bars;
         this._settings = next;
         if (changed) {
             this._ensureArea();
-            this._area.queue_repaint();
-            this._restartCava();
+            this._ensureNowPlaying();
+            for (const area of this._areas)
+                area.queue_repaint();
         }
+        if (restartCava)
+            this._restartCava();
         this._styleMtime = mtime;
     }
 
+    _selectedMonitors(setting) {
+        const monitors = Main.layoutManager.monitors ?? [];
+        if (!monitors.length)
+            return [];
+        if (setting === 'all')
+            return monitors;
+        const primaryIndex = Main.layoutManager.primaryIndex ?? 0;
+        const index = setting === 'primary' ? primaryIndex : Number.parseInt(setting, 10);
+        return [monitors[Number.isInteger(index) && monitors[index] ? index : primaryIndex] ?? monitors[0]];
+    }
+
     _ensureArea() {
-        if (!this._area) {
-            this._area = new St.DrawingArea({reactive: false});
-            this._area.connect('repaint', area => this._paint(area));
-            Main.layoutManager.addChrome(this._area, {trackFullscreen: false});
+        const monitors = this._selectedMonitors(this._settings.monitor);
+        const keys = monitors.map(monitor => monitor.index ?? `${monitor.x},${monitor.y}`);
+        if (JSON.stringify(keys) !== JSON.stringify(this._areaMonitors)) {
+            for (const area of this._areas)
+                area.destroy();
+            this._areas = monitors.map(() => {
+                const area = new St.DrawingArea({ reactive: false });
+                area.connect('repaint', actor => this._paint(actor));
+                Main.layoutManager.addChrome(area, { trackFullscreen: false });
+                return area;
+            });
+            this._areaMonitors = keys;
         }
-        this._area.set_size(Main.layoutManager.primaryMonitor?.width ?? 1920, this._settings.height);
+        this._position();
+    }
+
+    _ensureNowPlaying() {
+        const monitors = this._selectedMonitors(this._settings.nowPlayingMonitor);
+        const keys = monitors.map(monitor => monitor.index ?? `${monitor.x},${monitor.y}`);
+        if (JSON.stringify(keys) !== JSON.stringify(this._nowPlayingMonitors)) {
+            for (const item of this._nowPlayings)
+                item.actor.destroy();
+            this._nowPlayings = monitors.map(() => {
+                const actor = new St.BoxLayout({ vertical: true, reactive: false });
+                actor.set_style('padding: 10px; background-color: rgba(0, 0, 0, 0.45); border-radius: 12px;');
+                const title = new St.Label({ text: '' });
+                title.set_style('color: white; font-weight: bold; font-size: 16px;');
+                const artist = new St.Label({ text: '' });
+                artist.set_style('color: rgba(255,255,255,0.85); font-size: 13px;');
+                const progress = new St.ProgressBar();
+                progress.set_style('margin-top: 8px;');
+                actor.add_child(title);
+                actor.add_child(artist);
+                actor.add_child(progress);
+                actor.visible = false;
+                Main.layoutManager.addChrome(actor, { trackFullscreen: false });
+                return { actor, title, artist, progress };
+            });
+            this._nowPlayingMonitors = keys;
+        }
         this._position();
     }
 
     _position() {
-        if (!this._area || !this._settings)
+        if (!this._settings)
             return;
-        const monitor = Main.layoutManager.primaryMonitor;
-        if (!monitor)
-            return;
-        this._area.set_size(monitor.width, this._settings.height);
-        this._area.set_position(monitor.x, monitor.y + monitor.height - this._settings.height);
-        if (this._nowPlaying) {
-            this._nowPlaying.set_position(monitor.x + monitor.width - 304, monitor.y + 50);
-            this._nowPlaying.set_size(280, -1);
+        for (const [index, monitor] of this._selectedMonitors(this._settings.monitor).entries()) {
+            const area = this._areas[index];
+            if (!area)
+                continue;
+            area.set_size(monitor.width, this._settings.height);
+            area.set_position(monitor.x, monitor.y + monitor.height - this._settings.height);
+        }
+        for (const [index, monitor] of this._selectedMonitors(this._settings.nowPlayingMonitor).entries()) {
+            const actor = this._nowPlayings[index]?.actor;
+            if (!actor)
+                continue;
+            actor.set_position(monitor.x + monitor.width - 304, monitor.y + 50);
+            actor.set_size(280, -1);
         }
     }
 
     _paint(area) {
         const cr = area.get_context();
         const [width, height] = area.get_surface_size();
-        const values = this._values;
-        if (!values.length)
+        const levels = this._values.map(value => Math.max(
+            0, Math.min(100, value * this._settings.sensitivity / 100),
+        ));
+        if (!levels.length)
             return;
         const settings = this._settings;
-        const barWidth = width / values.length;
+        const barWidth = width / levels.length;
         const [r, g, b] = settings.color;
         const [r2, g2, b2] = settings.color2;
         const alpha = settings.opacity;
@@ -205,7 +274,7 @@ export default class CavaBarExtension extends Extension {
             cr.setSourceRGBA(r, g, b, alpha);
         }
         if (settings.style === 'line' || settings.style === 'wave') {
-            const points = values.map((value, index) => [
+            const points = levels.map((value, index) => [
                 (index + 0.5) * barWidth,
                 height - Math.max(2, value / 100 * height * 0.95),
             ]);
@@ -226,7 +295,7 @@ export default class CavaBarExtension extends Extension {
             cr.stroke();
             return;
         }
-        for (const [index, value] of values.entries()) {
+        for (const [index, value] of levels.entries()) {
             const barHeight = Math.max(2, value / 100 * height);
             const gap = settings.gap;
             const x = index * barWidth + gap / 2;
@@ -264,7 +333,7 @@ export default class CavaBarExtension extends Extension {
                 ['cava', '-p', TEMP_CONFIG],
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE,
             );
-            this._lineReader = new Gio.DataInputStream({base_stream: this._cava.get_stdout_pipe()});
+            this._lineReader = new Gio.DataInputStream({ base_stream: this._cava.get_stdout_pipe() });
             this._readLine();
         } catch (error) {
             logError(error, 'Could not start cava for the GNOME extension');
@@ -285,7 +354,8 @@ export default class CavaBarExtension extends Extension {
                 if (values.length) {
                     this._values = values;
                     this._lastSound = GLib.get_monotonic_time() / 1e6;
-                    this._area?.queue_repaint();
+                    for (const area of this._areas)
+                        area.queue_repaint();
                 }
                 this._readLine();
             } catch (error) {
@@ -303,29 +373,13 @@ export default class CavaBarExtension extends Extension {
         this._values = [];
     }
 
-    _createNowPlaying() {
-        this._nowPlaying = new St.BoxLayout({vertical: true, reactive: false});
-        this._nowPlaying.set_style('padding: 10px; background-color: rgba(0, 0, 0, 0.45); border-radius: 12px;');
-        this._nowPlayingTitle = new St.Label({text: ''});
-        this._nowPlayingTitle.set_style('color: white; font-weight: bold; font-size: 16px;');
-        this._nowPlayingArtist = new St.Label({text: ''});
-        this._nowPlayingArtist.set_style('color: rgba(255,255,255,0.85); font-size: 13px;');
-        this._nowPlayingProgress = new St.ProgressBar();
-        this._nowPlayingProgress.set_style('margin-top: 8px;');
-        this._nowPlaying.add_child(this._nowPlayingTitle);
-        this._nowPlaying.add_child(this._nowPlayingArtist);
-        this._nowPlaying.add_child(this._nowPlayingProgress);
-        this._nowPlaying.visible = false;
-        Main.layoutManager.addChrome(this._nowPlaying, {trackFullscreen: false});
-        this._position();
-    }
-
     _pollNowPlaying() {
-        if (!this._nowPlaying || this._nowPlayingProcess)
+        if (!this._nowPlayings.length || this._nowPlayingProcess)
             return;
-        const settings = readKeyValue(THEME_CONFIG, {show_audio_status: 'true', player: ''});
+        const settings = readKeyValue(THEME_CONFIG, { show_audio_status: 'true', player: '' });
         if (!boolSetting(settings, 'show_audio_status', true)) {
-            this._nowPlaying.visible = false;
+            for (const item of this._nowPlayings)
+                item.actor.visible = false;
             return;
         }
         try {
@@ -356,14 +410,17 @@ export default class CavaBarExtension extends Extension {
     _updateNowPlaying(value) {
         const parts = value.split('|||');
         if (parts.length < 5 || parts[0] !== 'Playing' || !parts[1]) {
-            this._nowPlaying.visible = false;
+            for (const item of this._nowPlayings)
+                item.actor.visible = false;
             return;
         }
         const length = Number.parseFloat(parts[3]) / 1000000;
         const position = Number.parseFloat(parts[4]) / 1000000;
-        this._nowPlayingTitle.set_text(parts[1]);
-        this._nowPlayingArtist.set_text(parts[2] || '');
-        this._nowPlayingProgress.set_value(Number.isFinite(length) && length > 0 ? Math.min(1, position / length) : 0);
-        this._nowPlaying.visible = true;
+        for (const item of this._nowPlayings) {
+            item.title.set_text(parts[1]);
+            item.artist.set_text(parts[2] || '');
+            item.progress.set_value(Number.isFinite(length) && length > 0 ? Math.min(1, position / length) : 0);
+            item.actor.visible = true;
+        }
     }
 }

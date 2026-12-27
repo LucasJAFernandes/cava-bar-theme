@@ -5,7 +5,7 @@ Edits two text files (you can also edit them manually):
   ~/.config/cava-bar/style.conf        aspeto do visualizador (aplicado ao vivo)
   ~/.config/cava-bar-theme/config      wallpaper, tema e sistema
 """
-import os, re, sys, shutil, subprocess
+import os, re, sys, shutil, subprocess, threading
 
 HOME = os.path.expanduser("~")
 STYLE_FILE = f"{HOME}/.config/cava-bar/style.conf"
@@ -17,13 +17,14 @@ GNOME_EXTENSION_ID = "cava-bar@local"
 
 STYLE_DEFAULTS = {
     "style": "rounded", "color": "#FF0000", "color2": "#FF0000", "gradient": "false",
-    "opacity": "0.85", "gap": "4", "height": "180", "bars": "64", "silence": "2",
+    "opacity": "0.85", "sensitivity": "100", "gap": "4", "height": "180", "bars": "64", "silence": "2",
+    "monitor": "primary", "bottom_margin": "0",
 }
 CONFIG_DEFAULTS = {
     "wallpaper_dir": "~/Pictures/Wallpapers", "order": "sequential", "mode": "dark",
     "theme": "on", "color_mode": "auto", "animated": "mpvpaper",
     "pause_on_battery": "true", "backend": "auto", "disabled_templates": "",
-    "show_audio_status": "true", "player": "",
+    "show_audio_status": "true", "player": "", "nowplaying_monitor": "primary",
 }
 
 
@@ -256,6 +257,19 @@ def dropdown(options, current, on_change):
     return dd
 
 
+def monitor_options(current, on_change):
+    options = [("primary", "Ecrã principal"), ("all", "Todos os ecrãs")]
+    display = Gdk.Display.get_default()
+    if display:
+        monitors = display.get_monitors()
+        for index in range(monitors.get_n_items()):
+            monitor = monitors.get_item(index)
+            model = monitor.get_model()
+            label = f"Ecrã {index + 1}" + (f" ({model})" if model else "")
+            options.append((str(index), label))
+    return dropdown(options, current, on_change)
+
+
 def slider(lo, hi, step, value, digits, on_change):
     s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, step)
     s.set_digits(digits)
@@ -316,6 +330,9 @@ class SettingsWindow(Gtk.ApplicationWindow):
             row("Estilo", dropdown(STYLES, st["style"], lambda v: self.store.set_style("style", v))),
             row("Opacidade", slider(0.1, 1.0, 0.05, to_float(st["opacity"], 0.85), 2,
                                     lambda v: self.store.set_style("opacity", round(v, 2)))),
+            row("Sensibilidade (%)", slider(25, 300, 5, to_float(st["sensitivity"], 100), 0,
+                                            lambda v: self.store.set_style("sensitivity", int(v))),
+                "100% = normal; valores maiores fazem as barras reagirem mais ao som. Aplica ao vivo."),
             row("Bar gap (px)", slider(0, 20, 1, to_float(st["gap"], 4), 0,
                                                    lambda v: self.store.set_style("gap", int(v)))),
             row("Hide after silence (seconds)",
@@ -324,14 +341,23 @@ class SettingsWindow(Gtk.ApplicationWindow):
             row("Altura (px)", spin(40, 1000, 10, to_float(st["height"], 180), 0,
                                     lambda v: self._restart_needed("height", int(v))),
                 "Applies on restart of the visualizer."),
+            row("Margem inferior (px)", spin(0, 1000, 10, to_float(st["bottom_margin"], 0), 0,
+                                             lambda v: self._restart_needed("bottom_margin", int(v))),
+                "Move as barras para cima, acima de um dock ou barra de tarefas. Aplica ao reiniciar."),
             row("Number of bars", spin(8, 256, 1, to_float(st["bars"], 64), 0,
                                          lambda v: self._restart_needed("bars", int(v))),
                 "Applies on restart of the visualizer."),
+            row("Ecrã das barras", monitor_options(st["monitor"],
+                lambda v: self._restart_needed("monitor", v)),
+                "Escolhe um ecrã ou mostra as barras em todos. Aplica ao reiniciar."),
             row("Show «Now playing»",
                 switch(to_bool(cf["show_audio_status"]),
                        lambda v: self.store.set_config("show_audio_status", from_bool(v))),
                 "Shows the cover, title and progress bar of the music in the top-right corner "
                 "on the live."),
+            row("Ecrã do Now playing", monitor_options(cf["nowplaying_monitor"],
+                lambda v: self.store.set_config("nowplaying_monitor", v)),
+                "Escolhe um ecrã ou mostra o Now playing em todos. Usa «Restart visualizer» para aplicar."),
             row("Music player (optional)", self._player_entry(cf["player"]),
                 "Empty. Examples: spotify, firefox, vlc. "
                 "Shows the names with `playerctl -l`."),
@@ -537,8 +563,9 @@ class SettingsWindow(Gtk.ApplicationWindow):
             for _n, exe in exes:
                 subprocess.Popen([exe], start_new_session=True,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return GLib.SOURCE_REMOVE
-        GLib.timeout_add(700, start)
+        timer = threading.Timer(0.7, start)
+        timer.daemon = False
+        timer.start()
         self.restart_btn.remove_css_class("suggested-action")
         self.set_status("Visualizador reiniciado.")
 
