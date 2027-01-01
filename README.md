@@ -228,7 +228,7 @@ To add another app, create a template in `~/.config/matugen/templates/`, add a `
 
 - **The visualizer does not appear or can be moved:** outside GNOME, run `cava-bar` in a terminal and check for missing `gtk4-layer-shell` or an environment without `layer-shell`. Update to the latest `cava-bar` if its window is movable; the launcher must preload the installed layer-shell library for the compositor to keep it anchored. On GNOME, check `gnome-extensions list`, enable `cava-bar@local`, and confirm that `cava` and `pactl` are installed. It only appears when there is sound.
 - **The colour does not change:** `matugen image x.jpg --json hex --dry-run --source-color-index 0 | jq` shows the JSON (before matugen 4, leave out `--source-color-index 0`). Without matugen, the average colour of the image is used.
-- **The wallpaper does not change in COSMIC:** it compares `~/.config/cosmic/com.system76.CosmicBackground/v1/all` with what COSMIC writes when you change from Settings. The format can vary between versions.
+- **The wallpaper does not change in COSMIC:** compare `~/.config/cosmic/com.system76.CosmicBackground.Dark/v1/all` (`.Light` in light mode, or no suffix in older versions) with what COSMIC writes when you change it from Settings. The format can vary between versions.
 - **The GIF does not animate:** confirm `mpvpaper` is installed (`command -v mpvpaper`) and "GIF and videos" is set to "Animate".
 - **Manual restart:** `pkill -f 'cava-bar$'; cava-bar &` (the `$` avoids killing the settings window). The same for `cava-nowplaying`.
 - **The «Now playing» widget does not appear:** confirm `playerctl` is installed and `playerctl metadata` returns something with music playing. If you have `player=` set, it must be a name from `playerctl -l`.

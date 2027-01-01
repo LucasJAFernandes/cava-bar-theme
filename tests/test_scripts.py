@@ -113,6 +113,20 @@ class NextWallpaperTest(ScriptTest):
         text = (self.home / ".config/cosmic/com.system76.CosmicBackground/v1/all").read_text()
         self.assertIn('/walls/a\\"b.png")', text)
 
+    def test_cosmic_follows_the_active_theme_mode(self):
+        self.write(self.walls / "a.png")
+        cosmic = self.home / ".config/cosmic"
+        files = {mode: cosmic / f"com.system76.CosmicBackground.{mode}/v1/all"
+                 for mode in ("Dark", "Light")}
+        for is_dark, active, other in (("true", "Dark", "Light"), ("false", "Light", "Dark")):
+            with self.subTest(active=active):
+                for path in files.values():
+                    self.write(path, "old")
+                self.write(cosmic / "com.system76.CosmicTheme.Mode/v1/is_dark", is_dark)
+                self.wallpaper("restore", WALLPAPER_BACKEND="cosmic")
+                self.assertIn("/walls/a.png", files[active].read_text())
+                self.assertEqual(files[other].read_text(), "old")
+
     def test_backend_none_does_not_touch_the_wallpaper(self):
         self.write(self.walls / "a.mp4")
         self.write(self.config, "pause_on_battery=false\n")
