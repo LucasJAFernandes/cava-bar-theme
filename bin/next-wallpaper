@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# next-wallpaper: muda o wallpaper, gera o tema (matugen) e atualiza a cor do cava-bar.
+# next-wallpaper: changes the wallpaper, generates the theme (matugen) and updates the cava-bar colour.
 #
-# Uso: next-wallpaper [next|prev|random|restore|reapply]
+# Usage: next-wallpaper [next|prev|random|restore|reapply|recolor]
 #   next      next (or random if order=random)     [default]
-#   prev      anterior
+#   prev      previous
 #   random    a random one
 #   restore   reapply the current one (use on startup; does not generate theme)
 #   reapply   reapply the current one and generate the theme again
+#   recolor   only generate the theme from the current colour of the bars
 #
 # Options: ~/.config/cava-bar-theme/config (or the cava-bar-settings window).
 # Environment variables (WALLPAPER_DIR, WALLPAPER_MODE, WALLPAPER_BACKEND)
@@ -19,54 +20,33 @@ CACHE="$HOME/.cache/cava-bar-theme"
 COSMIC_CFG="$HOME/.config/cosmic/com.system76.CosmicBackground/v1"
 MATUGEN_CFG="$HOME/.config/matugen/config.toml"
 
-# ------------------------------------------------------------- utilidades --
-cfg() { # cfg CHAVE VALOR_POR_DEFEITO
+# --------------------------------------------------------------- helpers ---
+get_kv() { # get_kv FILE KEY DEFAULT
   local v
-  v=$(grep -m1 -E "^[[:space:]]*$1[[:space:]]*=" "$CONFIG" 2>/dev/null \
+  v=$(grep -m1 -E "^[[:space:]]*$2[[:space:]]*=" "$1" 2>/dev/null \
       | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//; s/^"(.*)"$/\1/')
-  echo "${v:-$2}"
+  printf '%s\n' "${v:-$3}"
 }
 
-is_true() { case "${1,,}" in 1|true|on|yes) return 0 ;; *) return 1 ;; esac; }
+cfg() { get_kv "$CONFIG" "$1" "$2"; } # cfg KEY DEFAULT
 
-MUSIC_HEX=""
-
-music_color() {
-  local url art IM avg
-  MUSIC_HEX=""
-  url=$(playerctl metadata mpris:artUrl 2>/dev/null) || return 1
-  [[ -z $url ]] && return 1
-  art="$CACHE/music-art-$(printf '%s' "$url" | md5sum | cut -c1-8).png"
-  if [[ $url == file://* ]]; then
-    [[ -f $url ]] || return 1
-    cp "$url" "$art"
-  elif command -v curl >/dev/null 2>&1; then
-    curl -sf --max-time 6 "$url" -o "$art" 2>/dev/null || return 1
-  elif command -v wget >/dev/null 2>&1; then
-    wget -q -O "$art" "$url" 2>/dev/null || return 1
-  else
-    return 1
-  fi
-  IM=""
-  command -v magick >/dev/null 2>&1 && IM=magick
-  [[ -z $IM ]] && command -v convert >/dev/null 2>&1 && IM=convert
-  [[ -n $IM ]] || return 1
-  avg=$($IM "$art" -alpha off -resize 64x64! -modulate 100,200 -resize 1x1! -format '%[hex:u.p{0,0}]' info: 2>/dev/null | cut -c1-6)
-  if [[ -n $avg ]]; then
-    MUSIC_HEX="#$avg"
-  fi
-}
-notify() { command -v notify-send >/dev/null && notify-send -t 1500 "Wallpaper" "$1"; return 0; }
-
-set_kv() { # set_kv FICHEIRO CHAVE VALOR
+set_kv() { # set_kv FILE KEY VALUE (the value cannot contain | & or \)
   local f=$1 k=$2 v=$3
   mkdir -p "$(dirname "$f")"; touch "$f"
-  if grep -qE "^[[:space:]]*$k[[:space:]]*=" "$f"; then
-    sed -i -E "s|^[[:space:]]*$k[[:space:]]*=.*|$k=$v|" "$f"
+  if grep -qE "^[[:space:]]*${k}[[:space:]]*=" "$f"; then
+    sed -i --follow-symlinks -E "s|^[[:space:]]*${k}[[:space:]]*=.*|$k=$v|" "$f"
   else
     echo "$k=$v" >> "$f"
   fi
 }
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+is_true() { case "${1,,}" in 1|true|on|yes) return 0 ;; *) return 1 ;; esac; }
+
+is_hex() { [[ $1 =~ ^#[0-9A-Fa-f]{6}$ ]]; }
+
+notify() { have notify-send && notify-send -t 1500 "Wallpaper" "$1"; return 0; }
 
 on_battery() { # true if there is an energy source and none is plugged in
   local d mains=0 online=0
@@ -78,9 +58,26 @@ on_battery() { # true if there is an energy source and none is plugged in
   (( mains == 1 && online == 0 ))
 }
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
 
-# ------------------------------------------------------------ options -------
+uri_encode() { # uri_encode PATH
+  local LC_ALL=C s=$1 out="" c i
+  for (( i = 0; i < ${#s}; i++ )); do
+    c=${s:i:1}
+    case $c in
+      [a-zA-Z0-9/._~-]) out+=$c ;;
+      *) printf -v c '%02X' "'$c"; out+="%${c: -2}" ;;   # bytes > 127 come out sign-extended
+    esac
+  done
+  printf '%s\n' "$out"
+}
+
+uri_decode() { # uri_decode TEXT
+  local s=${1//\\/\\\\}
+  printf '%b\n' "${s//%/\\x}"
+}
+
+# --------------------------------------------------------------- options ---
 DIR="${WALLPAPER_DIR:-$(cfg wallpaper_dir "$HOME/Pictures/Wallpapers")}"
 DIR="${DIR/#\~/$HOME}"
 MODE="${WALLPAPER_MODE:-$(cfg mode dark)}"
@@ -91,76 +88,138 @@ CONTRAST="$(cfg contrast high)"
 ANIMATED="$(cfg animated mpvpaper)"
 PAUSE_BAT="$(cfg pause_on_battery true)"
 DISABLED=",$(cfg disabled_templates ''),"
+DISABLED="${DISABLED//[[:space:]]/}"
 
-action="${1:-next}"
-case $action in
-  next)            step=1 ;;
-  prev)            step=-1 ;;
-  random)          step=rand ;;
-  restore|reapply) step=0 ;;
-  -h|--help|help)  usage; exit 0 ;;
-  *) echo "Argumento desconhecido: $action" >&2; usage >&2; exit 2 ;;
-esac
-[[ $action == next && ${ORDER,,} == random ]] && step=rand
+# ---------------------------------------------------------------- colours ---
+average_rgb() { # average_rgb IMAGE [IMAGEMAGICK_OPTIONS...]  -> "R G B" (0-255)
+  local im image=$1 out
+  shift
+  if have magick; then im=magick; elif have convert; then im=convert; else return 1; fi
+  # %[fx:] and not %[hex:], which has 16 bits per channel in Q16 builds
+  out=$("$im" "${image}[0]" -alpha off -resize 64x64! "$@" -resize 1x1! -depth 8 -format \
+    '%[fx:int(255*p{0,0}.r+0.5)] %[fx:int(255*p{0,0}.g+0.5)] %[fx:int(255*p{0,0}.b+0.5)]' \
+    info: 2>/dev/null)
+  [[ $out =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] && echo "$out"
+}
 
-# ------------------------------------------------------- escolher imagem ---
-mapfile -t imgs < <(find "$DIR" -type f \( \
-    -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \
-    -o -iname '*.gif' -o -iname '*.webm' -o -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.mov' \
-  \) 2>/dev/null | sort -V)
-n=${#imgs[@]}
-if (( n == 0 )); then
-  notify "Sem imagens em $DIR"
-  echo "Sem imagens em $DIR" >&2
-  exit 1
-fi
+average_color() { # average_color IMAGE  -> #RRGGBB with increased saturation
+  local rgb
+  rgb=$(average_rgb "$1" -modulate 100,200) || return 1
+  # shellcheck disable=SC2086  # three separate numbers
+  printf '#%02X%02X%02X\n' $rgb
+}
 
-cur=$(cat "$STATE" 2>/dev/null)
-idx=-1
-for i in "${!imgs[@]}"; do
-  [[ ${imgs[$i]} == "$cur" ]] && { idx=$i; break; }
-done
-
-if (( idx < 0 )); then
-  next_idx=0
-elif [[ $step == rand ]]; then
-  next_idx=$(( RANDOM % n ))
-  if (( n > 1 )); then
-    while (( next_idx == idx )); do next_idx=$(( RANDOM % n )); done
-  fi
-else
-  next_idx=$(( (idx + step + n) % n ))
-fi
-img=${imgs[$next_idx]}
-mkdir -p "$(dirname "$STATE")" "$CACHE"
-echo "$img" > "$STATE"
-
-ext="${img##*.}"; ext="${ext,,}"
-is_anim=0
-case $ext in gif|webm|mp4|mkv|mov) is_anim=1 ;; esac
-
-# ------------------------------------------------------------- backend -----
-backend="${WALLPAPER_BACKEND:-$(cfg backend auto)}"
-if [[ $backend == auto ]]; then
-  case "${XDG_CURRENT_DESKTOP,,}" in
-    *cosmic*) backend=cosmic ;;
-    *gnome*)  backend=gnome ;;
-    *)
-      if pgrep -x swww-daemon >/dev/null; then backend=swww
-      elif pgrep -x hyprpaper >/dev/null; then backend=hyprpaper
-      else backend=swaybg; fi ;;
+music_color() { # colour of the cover of the current music
+  local url art player args=()
+  player=$(cfg player '')
+  [[ -n $player ]] && args=(-p "$player")
+  url=$(playerctl "${args[@]}" metadata mpris:artUrl 2>/dev/null) || return 1
+  case $url in
+    file://*)
+      art=$(uri_decode "${url#file://}") ;;
+    http://*|https://*)
+      art="$CACHE/music-art"
+      if have curl; then
+        curl -sfL --proto '=http,https' --max-time 6 --max-filesize 10485760 \
+          -o "$art" -- "$url" 2>/dev/null || return 1
+      elif have wget; then
+        wget -q -T 6 -O "$art" -- "$url" 2>/dev/null || return 1
+      else
+        return 1
+      fi ;;
+    *) return 1 ;;
   esac
-fi
+  [[ -f $art ]] && average_color "$art"
+}
 
-apply_static() { # apply_static FICHEIRO
-  local f=$1
+image_colors() { # image_colors IMAGE  -> sets hex and hex2
+  local json pick args=(image "$1" --mode "$MODE" --dry-run --json hex)
+  if have matugen; then
+    # matugen 4 asks for the colour in the terminal unless an index is given
+    matugen image --help 2>/dev/null | grep -q -e --source-color-index \
+      && args+=(--source-color-index 0)
+    json=$(matugen "${args[@]}" 2>/dev/null)
+    # shellcheck disable=SC2016  # jq variables
+    pick='[.colors[$n][$m].color?, .colors[$n][$m]?, .colors[$m][$n]?, .colors[$n].default.color?]
+          | map(select(type == "string")) | .[0] // empty'
+    hex=$(jq -r --arg m "$MODE" --arg n primary "$pick" <<<"$json" 2>/dev/null)
+    hex2=$(jq -r --arg m "$MODE" --arg n tertiary "$pick" <<<"$json" 2>/dev/null)
+  fi
+  # alternative without matugen: average colour of the image
+  is_hex "$hex" || hex=$(average_color "$1")
+  is_hex "$hex2" || hex2=$hex
+}
+
+contrast_ratio() { # contrast_ratio "R G B" "R G B"  -> WCAG ratio (1-21)
+  awk -v a="$1" -v b="$2" '
+    function channel(v) { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ^ 2.4 }
+    function luminance(rgb,  c) {
+      split(rgb, c, " ")
+      return 0.2126 * channel(c[1]) + 0.7152 * channel(c[2]) + 0.0722 * channel(c[3]) }
+    BEGIN { x = luminance(a) + 0.05; y = luminance(b) + 0.05; print (x > y ? x / y : y / x) }'
+}
+
+# A dark colour (luminance < 128) is inverted and a light one is darkened, so the
+# bars stand out. If that would leave them closer to the wallpaper than the
+# original colour (ex.: a light colour on a dark wallpaper), the original is kept.
+readable_color() { # readable_color HEX "WALLPAPER_RGB" (may be empty)
+  local hex=${1#\#} wallpaper=$2 r g b old new
+  r=$((16#${hex:0:2})) g=$((16#${hex:2:2})) b=$((16#${hex:4:2}))
+  old="$r $g $b"
+  if (( (r * 299 + g * 587 + b * 114) / 1000 < 128 )); then
+    new="$((255 - r)) $((255 - g)) $((255 - b))"
+  else
+    new="$((r / 2)) $((g / 2)) $((b / 2))"
+  fi
+  if [[ -n $wallpaper ]] && awk -v o="$(contrast_ratio "$old" "$wallpaper")" \
+      -v n="$(contrast_ratio "$new" "$wallpaper")" 'BEGIN { exit !(o > n) }'; then
+    new=$old
+  fi
+  # shellcheck disable=SC2086  # three separate numbers
+  printf '#%02X%02X%02X\n' $new
+}
+
+apply_theme() { # apply_theme HEX  (generates the files of the active matugen templates)
+  local tmp="" args=()
+  have matugen || return 0
+  if [[ $DISABLED != ",," && -f $MATUGEN_CFG ]]; then
+    # Next to the original, so relative paths in the templates still work
+    tmp=$(mktemp "$(dirname "$MATUGEN_CFG")/.cava-bar-XXXXXX.toml") || return 1
+    awk -v dis="$DISABLED" '
+      /^\[/ { skip = 0
+              if (match($0, /^\[templates\.[^].]+/)) {
+                name = substr($0, 12, RLENGTH - 11)
+                if (index(dis, "," name ",")) skip = 1 } }
+      !skip { print }' "$MATUGEN_CFG" > "$tmp"
+    args=(--config "$tmp")
+  fi
+  matugen "${args[@]}" color hex "$1" --mode "$MODE" >/dev/null \
+    || echo "matugen could not generate the theme" >&2
+  [[ -z $tmp ]] || rm -f -- "${tmp:?}"
+}
+
+# ------------------------------------------------------------- wallpaper ---
+detect_backend() {
+  case "${XDG_CURRENT_DESKTOP,,}" in
+    *cosmic*) echo cosmic ;;
+    *gnome*)  echo gnome ;;
+    *)
+      if pgrep -x swww-daemon >/dev/null; then echo swww
+      elif pgrep -x hyprpaper >/dev/null; then echo hyprpaper
+      else echo swaybg; fi ;;
+  esac
+}
+
+apply_static() { # apply_static FILE
+  local f=$1 ron uri
   case $backend in
     cosmic)
+      ron=${f//\\/\\\\}; ron=${ron//\"/\\\"}
       mkdir -p "$COSMIC_CFG"
       cat > "$COSMIC_CFG/all" <<EOF
 (
     output: "all",
-    source: Path("$f"),
+    source: Path("$ron"),
     filter_by_theme: false,
     rotation_frequency: 3600,
     filter_method: Lanczos,
@@ -171,185 +230,150 @@ EOF
       echo true > "$COSMIC_CFG/same-on-all" ;;
     swww)      swww img "$f" --transition-type any --transition-duration 1.2 ;;
     hyprpaper) hyprctl hyprpaper preload "$f" >/dev/null; hyprctl hyprpaper wallpaper ",$f" >/dev/null ;;
-    swaybg)    pkill -x swaybg; setsid -f swaybg -i "$f" -m fill >/dev/null 2>&1 ;;
+    swaybg)    pkill -u "$UID" -x swaybg; setsid -f swaybg -i "$f" -m fill >/dev/null 2>&1 ;;
     gnome)
-      gsettings set org.gnome.desktop.background picture-uri "file://$f"
-      gsettings set org.gnome.desktop.background picture-uri-dark "file://$f" ;;
-    none)      : ;;
-    *) echo "Backend desconhecido: $backend" >&2 ;;
+      uri="file://$(uri_encode "$f")"
+      gsettings set org.gnome.desktop.background picture-uri "$uri"
+      gsettings set org.gnome.desktop.background picture-uri-dark "$uri" ;;
+    *) echo "Unknown backend: $backend" >&2 ;;
   esac
 }
 
-extract_frame() { # extract_frame FICHEIRO  -> escreve $frame
-  rm -f "$frame"
-  if [[ ${1,,} == *.gif ]] && command -v magick >/dev/null; then
-    magick "$1[0]" "$frame" 2>/dev/null
-  elif [[ ${1,,} == *.gif ]] && command -v convert >/dev/null; then
-    convert "$1[0]" "$frame" 2>/dev/null
-  elif command -v ffmpeg >/dev/null; then
-    ffmpeg -y -loglevel error -i "$1" -frames:v 1 "$frame" 2>/dev/null
+extract_frame() { # extract_frame FILE OUTPUT
+  : > "$2"   # discard the previous frame
+  if [[ ${1,,} == *.gif ]] && have magick; then
+    magick "$1[0]" "$2" 2>/dev/null
+  elif [[ ${1,,} == *.gif ]] && have convert; then
+    convert "$1[0]" "$2" 2>/dev/null
+  elif have ffmpeg; then
+    ffmpeg -nostdin -y -loglevel error -i "$1" -frames:v 1 "$2" 2>/dev/null
   fi
-  [[ -s $frame ]]
+  [[ -s $2 ]]
 }
 
-# ------------------------------------------------- aplicar o wallpaper -----
-pkill -x mpvpaper 2>/dev/null
+wants_animation() {
+  [[ ${ANIMATED,,} != frame ]] && ! { is_true "$PAUSE_BAT" && on_battery; }
+}
 
+# ---------------------------------------------------------------- action ---
+action="${1:-next}"
+case $action in
+  next)            step=1 ;;
+  prev)            step=-1 ;;
+  random)          step=rand ;;
+  restore|reapply) step=0 ;;
+  recolor)
+    hex=$(get_kv "$STYLE" color '')
+    is_true "$THEME" && is_hex "$hex" && apply_theme "$hex"
+    exit 0 ;;
+  -h|--help|help)  usage; exit 0 ;;
+  *) echo "Unknown argument: $action" >&2; usage >&2; exit 2 ;;
+esac
+[[ $action == next && ${ORDER,,} == random ]] && step=rand
+
+# ------------------------------------------------------- choose the image ---
+# -H: the folder itself can be a symlink
+mapfile -d '' -t imgs < <(find -H "$DIR" -type f \( \
+    -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \
+    -o -iname '*.gif' -o -iname '*.webm' -o -iname '*.mp4' -o -iname '*.mkv' -o -iname '*.mov' \
+  \) -print0 2>/dev/null | sort -zV)
+n=${#imgs[@]}
+if (( n == 0 )); then
+  notify "No images in $DIR"
+  echo "No images in $DIR" >&2
+  exit 1
+fi
+
+cur=$(cat "$STATE" 2>/dev/null)
+idx=-1
+for i in "${!imgs[@]}"; do
+  [[ ${imgs[$i]} == "$cur" ]] && { idx=$i; break; }
+done
+
+if [[ $step == rand ]]; then
+  if (( n > 1 && idx >= 0 )); then
+    next_idx=$(( (idx + 1 + RANDOM % (n - 1)) % n ))   # any except the current one
+  else
+    next_idx=$(( RANDOM % n ))
+  fi
+elif (( idx < 0 )); then
+  next_idx=0
+else
+  next_idx=$(( (idx + step + n) % n ))
+fi
+img=${imgs[$next_idx]}
+mkdir -p "$(dirname "$STATE")" "$CACHE"
+printf '%s\n' "$img" > "$STATE"
+
+# --------------------------------------------------- apply the wallpaper ---
+backend="${WALLPAPER_BACKEND:-$(cfg backend auto)}"
+[[ $backend == auto ]] && backend=$(detect_backend)
+
+ext="${img##*.}"; ext="${ext,,}"
 still="$img"      # static image used for the theme and as the wallpaper base
-motion=0
-if (( is_anim )); then
-  frame="$CACHE/frame-$(basename "$img" | md5sum | cut -c1-10).png"
-  if extract_frame "$img"; then still="$frame"; else still=""; fi
+animated=0
+case $ext in
+  gif|webm|mp4|mkv|mov)
+    animated=1
+    still="$CACHE/frame-$(printf '%s' "$img" | md5sum | cut -c1-10).png"
+    extract_frame "$img" "$still" || still="" ;;
+esac
 
-  want=1
-  [[ ${ANIMATED,,} == frame ]] && want=0
-  if (( want )) && is_true "$PAUSE_BAT" && on_battery; then want=0; fi
-
-  if (( want )); then
+if [[ $backend != none ]]; then
+  pkill -u "$UID" -x mpvpaper 2>/dev/null
+  background=$still
+  [[ -z $background && $ext == gif ]] && background=$img
+  motion=0
+  if (( animated )) && wants_animation; then
     if [[ $backend == swww && $ext == gif ]]; then
-      still="$img"   # o swww anima GIFs sozinho
-    elif command -v mpvpaper >/dev/null && [[ $backend != gnome ]]; then
+      background=$img   # swww animates GIFs by itself
+    elif have mpvpaper && [[ $backend != gnome ]]; then
       motion=1
     else
       notify "No mpvpaper: using only the 1st frame"
     fi
   fi
-fi
-
-apply_static "${still:-$img}"
-if (( motion )); then
-  setsid -f mpvpaper -o "no-audio loop-file=inf hwdec=auto" '*' "$img" >/dev/null 2>&1
+  if [[ -n $background ]]; then
+    apply_static "$background"
+  elif (( ! motion )); then
+    notify "Could not read a frame of $(basename "$img")"
+    echo "Could not read a frame of $img (is ffmpeg installed?)" >&2
+  fi
+  if (( motion )); then
+    setsid -f mpvpaper -o "no-audio loop-file=inf hwdec=auto" '*' "$img" >/dev/null 2>&1
+  fi
 fi
 
 [[ $action == restore ]] && exit 0
 
-# ------------------------------------------------------------- tema --------
-JQ_PICK='def pick(n): [ .colors[$m][n]?, .colors[n][$m]?, .colors[n][$m].color?, .colors[n].default.color? ] | map(select(type=="string")) | .[0] // empty;'
-
-run_matugen() { # run_matugen IMAGEM  (gera os ficheiros dos templates ativos)
-  local src=$1 tmp=""
-  local args=()
-  if [[ $DISABLED != ",," && -f $MATUGEN_CFG ]]; then
-    tmp=$(mktemp --suffix=.toml)
-    awk -v dis="$DISABLED" '
-      /^\[/ { skip = 0
-              if (match($0, /^\[templates\.[^]]+\]/)) {
-                name = substr($0, 12, RLENGTH - 12)
-                if (index(dis, "," name ",")) skip = 1 } }
-      !skip { print }' "$MATUGEN_CFG" > "$tmp"
-    args=(--config "$tmp")
-  fi
-  matugen "${args[@]}" image "$src" --mode "$MODE" >/dev/null 2>&1 \
-    || matugen image "$src" --mode "$MODE" >/dev/null 2>&1
-  [[ -n $tmp ]] && rm -f "$tmp"
-  return 0
-}
-
-run_matugen_color() { # run_matugen_color HEX  (tema do sistema com base na cor das barras)
-  local hex=$1 tmp=""
-  local args=()
-  [[ $hex == \#* ]] || return 0
-  if [[ $DISABLED != ",," && -f $MATUGEN_CFG ]]; then
-    tmp=$(mktemp --suffix=.toml)
-    awk -v dis="$DISABLED" '
-      /^\[/ { skip = 0
-              if (match($0, /^\[templates\.[^]]+\]/)) {
-                name = substr($0, 12, RLENGTH - 12)
-                if (index(dis, "," name ",")) skip = 1 } }
-      !skip { print }' "$MATUGEN_CFG" > "$tmp"
-    args=(--config "$tmp")
-  fi
-  matugen "${args[@]}" color hex "$hex" --mode "$MODE" >/dev/null 2>&1 \
-    || matugen color hex "$hex" --mode "$MODE" >/dev/null 2>&1
-  [[ -n $tmp ]] && rm -f "$tmp"
-  return 0
-}
-
+# ----------------------------------------------------------------- theme ---
+# The theme of the apps follows the colour of the bars in every mode.
 hex=""; hex2=""
-if [[ -n $still ]]; then
-  if [[ ${COLOR_MODE,,} == music ]]; then
-    music_color
-    if [[ -n $MUSIC_HEX ]]; then
-      hex=$MUSIC_HEX
-      hex2=$MUSIC_HEX
-    fi
-  elif [[ ${COLOR_MODE,,} == fixed ]]; then
-    fc=$(grep -m1 -E "^[[:space:]]*color[[:space:]]*=" "$STYLE" 2>/dev/null | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//; s/^"(.*)"$/\1/')
-    if [[ $fc == \#* ]]; then
-      hex=$fc
-      fc2=$(grep -m1 -E "^[[:space:]]*color2[[:space:]]*=" "$STYLE" 2>/dev/null | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//; s/^"(.*)"$/\1/')
-      [[ $fc2 == \#* ]] && hex2=$fc2 || hex2=$hex
-    elif command -v matugen >/dev/null; then
-      json=$(matugen image "$still" --mode "$MODE" --dry-run --json hex 2>/dev/null)
-      hex=$(jq -r --arg m "$MODE" "$JQ_PICK"' pick("primary")' <<<"$json" 2>/dev/null)
-      hex2=$(jq -r --arg m "$MODE" "$JQ_PICK"' pick("tertiary")' <<<"$json" 2>/dev/null)
-    fi
-  elif command -v matugen >/dev/null; then
-    # system theme is generated from the final bar colour below
-    json=$(matugen image "$still" --mode "$MODE" --dry-run --json hex 2>/dev/null)
-    hex=$(jq -r --arg m "$MODE" "$JQ_PICK"' pick("primary")' <<<"$json" 2>/dev/null)
-    hex2=$(jq -r --arg m "$MODE" "$JQ_PICK"' pick("tertiary")' <<<"$json" 2>/dev/null)
-  fi
-  # alternative without matugen: average colour of the image, increased saturation
-  if [[ $hex != \#* ]]; then
-    IM=""
-    command -v magick >/dev/null && IM=magick
-    [[ -z $IM ]] && command -v convert >/dev/null && IM=convert
-    if [[ -n $IM ]]; then
-      avg=$($IM "${still}[0]" -alpha off -resize 64x64! -modulate 100,200 -resize 1x1! \
-            -format '%[hex:u.p{0,0}]' info: 2>/dev/null | cut -c1-6)
-      [[ -n $avg ]] && hex="#$avg"
-    fi
-  fi
-fi
+bars_hex=$(get_kv "$STYLE" color '')
+case ${COLOR_MODE,,} in
+  fixed)
+    hex=$bars_hex
+    is_hex "$hex" || { [[ -n $still ]] && image_colors "$still"; } ;;
+  music)
+    if hex=$(music_color); then
+      set_kv "$STYLE" color "$hex"
+      set_kv "$STYLE" color2 "$hex"
+    else
+      hex=$bars_hex   # nothing playing: the bars keep the last colour
+    fi ;;
+  *)
+    [[ -n $still ]] && image_colors "$still"
+    if is_hex "$hex"; then
+      if [[ ${CONTRAST,,} == high ]]; then
+        wallpaper_rgb=$(average_rgb "$still")
+        hex=$(readable_color "$hex" "$wallpaper_rgb")
+        hex2=$(readable_color "$hex2" "$wallpaper_rgb")
+      fi
+      set_kv "$STYLE" color "$hex"
+      set_kv "$STYLE" color2 "$hex2"
+    fi ;;
+esac
 
-# ------------------------------------------------------------- contraste ----
-# Se o matugen (ou fallback) gerou uma cor, garante que ela tem bom contraste
-# com o wallpaper. Um wallpaper escuro (ex.: preto) produce uma cor escura,
-# and cava-bar draws with it, making it nearly invisible. We force the colour to be
-# "legible": if the original colour is dark (luminance < 128), invert RGB
-# channels RGB; if clear, keep or slightly reduce. This ensures
-# that the bars are always visible regardless of the wallpaper.
-calc_contrast_color() {
-  # Garante boa legibilidade das barras do cava-bar em relacao ao wallpaper.
-  # Se a cor for muito escura (luminancia < 128) inverte RGB; se for clara,
-  # desvaloriza um pouco. Assim as barras sao sempre visiveis.
-  local hex="$1" hex_no_hash r g b lum out
-  hex="${hex#\#}"
-  hex_no_hash="${hex,,}"
-  r=$((16#${hex_no_hash:0:2}))
-  g=$((16#${hex_no_hash:2:2}))
-  b=$((16#${hex_no_hash:4:2}))
-  lum=$(( (r * 299 + g * 587 + b * 114) / 1000 ))
-  if (( lum < 128 )); then
-    out=$(printf '#%02X%02X%02X' $((255 - r)) $((255 - g)) $((255 - b)))
-  else
-    out=$(printf '#%02X%02X%02X' $((r / 2)) $((g / 2)) $((b / 2)))
-  fi
-  echo "$out"
-}
-
-if [[ ${COLOR_MODE,,} == auto && $hex == \#* ]]; then
-  [[ $hex2 == \#* ]] || hex2="$hex"
-  if [[ ${CONTRAST,,} == high ]]; then
-    hex=$(calc_contrast_color "$hex")
-    hex2=$(calc_contrast_color "$hex2")
-  fi
-  set_kv "$STYLE" color "$hex"
-  set_kv "$STYLE" color2 "$hex2"
-fi
-
-# System colour follows the colour of the bars (auto/music/fixed).
-bar_color="$hex"
-if [[ ${COLOR_MODE,,} == music && -n ${MUSIC_HEX:-} ]]; then
-  bar_color="$MUSIC_HEX"
-fi
-if [[ ${COLOR_MODE,,} == fixed ]]; then
-  fc=$(grep -m1 -E "^[[:space:]]*color[[:space:]]*=" "$STYLE" 2>/dev/null | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]+$//; s/^"(.*)"$/\1/')
-  [[ $fc == \#* ]] && bar_color="$fc"
-fi
-if is_true "$THEME" && command -v matugen >/dev/null && [[ $bar_color == \#* ]]; then
-  run_matugen_color "$bar_color"
-fi
+is_true "$THEME" && is_hex "$hex" && apply_theme "$hex"
 
 notify "$(basename "$img")"

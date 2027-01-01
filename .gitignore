@@ -8,7 +8,7 @@ __pycache__/
 
 # Local runtime state and generated theme output
 .cache/
-colors.css
+/colors.css
 
 # User-specific editor and OS files
 .vscode/

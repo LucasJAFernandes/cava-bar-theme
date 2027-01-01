@@ -1,5 +1,5 @@
 Name:           cava-bar-theme
-Version:        1.0.0
+Version:        %{?package_version}%{!?package_version:1.0.0}
 Release:        1%{?dist}
 Summary:        Wayland audio visualizer and automatic wallpaper theme
 License:        MIT
@@ -9,6 +9,7 @@ BuildArch:      noarch
 Requires:       bash
 Requires:       python3
 Requires:       python3-gobject
+Requires:       python3-cairo
 Requires:       gtk4
 Requires:       cava
 Requires:       jq
@@ -16,7 +17,8 @@ Requires:       libnotify
 Requires:       ffmpeg
 Requires:       pulseaudio-utils
 Requires:       playerctl
-Suggests:       ImageMagick
+Recommends:     ImageMagick
+Recommends:     gtk4-layer-shell
 
 %description
 Cava Bar Theme displays an audio visualizer, changes wallpapers and generates
@@ -30,7 +32,7 @@ compositors and includes a GNOME Shell extension for GNOME 45+.
 
 %install
 install -d %{buildroot}%{_datadir}/cava-bar-theme
-cp -a bin config demo gnome-extension templates README.md LICENSE install.sh \
+cp -a bin lib config gnome-extension templates README.md LICENSE install.sh \
   %{buildroot}%{_datadir}/cava-bar-theme/
 install -d %{buildroot}%{_bindir}
 cat > %{buildroot}%{_bindir}/cava-bar-install <<'EOF'

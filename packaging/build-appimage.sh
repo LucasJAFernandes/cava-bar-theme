@@ -2,26 +2,12 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source packaging/common.sh
+require appimagetool ""
+make_build_dir
 
-PACKAGE="cava-bar-theme"
-VERSION="${VERSION:-1.0.0}"
-OUTPUT_DIR="${OUTPUT_DIR:-dist}"
-BUILD_DIR="$(mktemp -d)"
 APP_DIR="$BUILD_DIR/${PACKAGE}.AppDir"
-
-cleanup() {
-  rm -rf "$BUILD_DIR"
-}
-trap cleanup EXIT
-
-command -v appimagetool >/dev/null 2>&1 || {
-  echo "Error: appimagetool is required to build the AppImage." >&2
-  exit 1
-}
-
-mkdir -p "$APP_DIR/usr/share/$PACKAGE"
-cp -R bin config demo gnome-extension templates README.md LICENSE install.sh \
-  "$APP_DIR/usr/share/$PACKAGE/"
+copy_payload "$APP_DIR/usr/share/$PACKAGE"
 
 cat > "$APP_DIR/AppRun" <<'EOF'
 #!/bin/sh
@@ -34,7 +20,20 @@ exec "$APP_DIR/usr/share/cava-bar-theme/install.sh" "$@"
 EOF
 chmod 755 "$APP_DIR/AppRun"
 
+# appimagetool refuses to build without a desktop entry and its icon
+cat > "$APP_DIR/$PACKAGE.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Cava Bar Theme installer
+Exec=AppRun
+Icon=$PACKAGE
+Categories=Utility;
+Terminal=true
+EOF
+cp packaging/cava-bar-theme.svg "$APP_DIR/$PACKAGE.svg"
+
 mkdir -p "$OUTPUT_DIR"
 ARCH="${ARCH:-$(uname -m)}"
+export ARCH
 appimagetool "$APP_DIR" "$OUTPUT_DIR/${PACKAGE}-${VERSION}-${ARCH}.AppImage"
 echo "Built $OUTPUT_DIR/${PACKAGE}-${VERSION}-${ARCH}.AppImage"

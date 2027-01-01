@@ -4,16 +4,18 @@ pkgrel=1
 pkgdesc='Wayland audio visualizer and automatic wallpaper theme'
 arch=('any')
 license=('MIT')
-depends=('bash' 'python' 'python-gobject' 'gtk4' 'cava' 'jq' 'libnotify' 'ffmpeg' 'playerctl')
-optdepends=('imagemagick: GIF colour extraction'
+depends=('bash' 'python' 'python-gobject' 'python-cairo' 'gtk4' 'cava' 'jq' 'libnotify' 'ffmpeg' 'libpulse' 'playerctl')
+optdepends=('gtk4-layer-shell: visualizer outside GNOME'
+            'imagemagick: colour extraction'
             'mpvpaper: animated wallpapers'
             'matugen: automatic application theming')
 source=("$pkgname-$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 package() {
+  cd "$pkgname-$pkgver"
   install -dm755 "$pkgdir/usr/share/$pkgname"
-  cp -a bin config demo gnome-extension templates README.md LICENSE install.sh \
+  cp -a bin lib config gnome-extension templates README.md LICENSE install.sh \
     "$pkgdir/usr/share/$pkgname/"
 
   install -dm755 "$pkgdir/usr/bin"

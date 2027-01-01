@@ -2,28 +2,15 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+source packaging/common.sh
+require dpkg-deb ""
+make_build_dir
 
-PACKAGE="cava-bar-theme"
-VERSION="${VERSION:-1.0.0}"
 ARCH="all"
-OUTPUT_DIR="${OUTPUT_DIR:-dist}"
-BUILD_DIR="$(mktemp -d)"
 ROOT="$BUILD_DIR/${PACKAGE}_${VERSION}_${ARCH}"
 
-cleanup() {
-  rm -rf "$BUILD_DIR"
-}
-trap cleanup EXIT
-
-command -v dpkg-deb >/dev/null 2>&1 || {
-  echo "Error: dpkg-deb is required to build the package." >&2
-  exit 1
-}
-
-mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/share/$PACKAGE" "$ROOT/usr/share/applications" "$ROOT/usr/bin"
-
-cp -R bin config demo gnome-extension templates README.md LICENSE install.sh \
-  "$ROOT/usr/share/$PACKAGE/"
+mkdir -p "$ROOT/DEBIAN" "$ROOT/usr/share/applications" "$ROOT/usr/bin"
+copy_payload "$ROOT/usr/share/$PACKAGE"
 
 cat > "$ROOT/usr/bin/cava-bar-install" <<'EOF'
 #!/bin/sh
@@ -50,7 +37,8 @@ Priority: optional
 Architecture: $ARCH
 Maintainer: cava-bar-theme contributors
 Depends: bash, python3, python3-gi, python3-gi-cairo, gir1.2-gtk-4.0, cava, jq, libnotify-bin, ffmpeg, pulseaudio-utils, playerctl
-Suggests: imagemagick, mpvpaper, matugen
+Recommends: imagemagick, gir1.2-gtk4layershell-1.0
+Suggests: mpvpaper, matugen
 Description: Wayland audio visualizer and automatic wallpaper theme
  Cava Bar Theme displays an audio visualizer, changes wallpapers and generates
  application colours from the current wallpaper. It supports layer-shell
